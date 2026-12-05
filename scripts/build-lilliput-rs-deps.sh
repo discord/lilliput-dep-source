@@ -334,7 +334,8 @@ extract_strip ffmpeg-7.0.2.orig.tar.xz "$SRC/ffmpeg"
     0006-ffmpeg-mov-ipma-property-index-0.patch \
     0007-ffmpeg-mov-ipco-seekback.patch \
     0008-ffmpeg-mov-bound-ipco-ipma-by-iprp.patch \
-    0009-ffmpeg-mov-zero-ctts-gap.patch
+    0009-ffmpeg-mov-zero-ctts-gap.patch \
+    0010-ffmpeg-mov-trun-stale-index-entry.patch
   do
     patch -p1 < "$ROOT/$patch"
   done
@@ -635,6 +636,7 @@ info = {
             "0007-ffmpeg-mov-ipco-seekback.patch",
             "0008-ffmpeg-mov-bound-ipco-ipma-by-iprp.patch",
             "0009-ffmpeg-mov-zero-ctts-gap.patch",
+            "0010-ffmpeg-mov-trun-stale-index-entry.patch",
         ],
         "libyuv": "4ed75166cf1885b9690214b362f8675294505a37",
         "svt-av1": "4.3.1",
