@@ -1,0 +1,44 @@
+From 2aaf88efecee3d134dd4761d20fb07bc62d4cd4e Mon Sep 17 00:00:00 2001
+From: "Richard Kuo (Discord)" <richard.kuo@discordapp.com>
+Date: Sat, 5 Dec 2026 01:16:37 -0800
+Subject: [PATCH] avformat/mov: reject stale fragment index_entry in
+ mov_read_trun instead of asserting
+
+A fragment's saved index_entry can point past the end of
+sti->index_entries when the index was shrunk after it was saved (for
+example by a broken stbl sample table). The av_assert0 then aborts the
+process. Return AVERROR_INVALIDDATA instead. The check runs before
+mov_read_trun() reads or changes anything, so no state is left half
+written.
+
+Fixes: assertion failure (SIGABRT) on crafted fragmented MP4
+---
+ libavformat/mov.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/libavformat/mov.c b/libavformat/mov.c
+index feaa7b8..3febd67 100644
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -5558,7 +5558,17 @@ static int mov_read_trun(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+             break;
+         }
+     }
+-    av_assert0(index_entry_pos <= sti->nb_index_entries);
++    // A broken file can leave a saved index_entry that points past the end
++    // of the index (for example, after the sample table was trimmed). The
++    // old av_assert0 here aborted the whole process when that happened.
++    // - Nothing has been read or changed yet, so returning early is safe.
++    // - Reject the file instead of crashing.
++    if (index_entry_pos > sti->nb_index_entries) {
++        av_log(c->fc, AV_LOG_ERROR,
++               "trun: stale fragment index entry %d > %d entries\n",
++               index_entry_pos, sti->nb_index_entries);
++        return AVERROR_INVALIDDATA;
++    }
+ 
+     avio_r8(pb); /* version */
+     flags = avio_rb24(pb);
+-- 
+2.50.1
+
