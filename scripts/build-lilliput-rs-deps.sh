@@ -322,19 +322,13 @@ cmake --install "$WORKDIR/aom"
 verify_arch "$INSTALL/lib/libaom.a"
 
 echo "--------------------"
-echo "ffmpeg 7.0.2"
+echo "ffmpeg 7.1.6"
 echo "--------------------"
-check_sha1 ffmpeg-7.0.2.orig.tar.xz
-extract_strip ffmpeg-7.0.2.orig.tar.xz "$SRC/ffmpeg"
+check_sha1 ffmpeg-7.1.6.tar.xz
+extract_strip ffmpeg-7.1.6.tar.xz "$SRC/ffmpeg"
 (
   cd "$SRC/ffmpeg"
   for patch in \
-    0004-ffmpeg-mov-read-trun-ctts-shift.patch \
-    0005-ffmpeg-mov-frag-index-current.patch \
-    0006-ffmpeg-mov-ipma-property-index-0.patch \
-    0007-ffmpeg-mov-ipco-seekback.patch \
-    0008-ffmpeg-mov-bound-ipco-ipma-by-iprp.patch \
-    0009-ffmpeg-mov-zero-ctts-gap.patch \
     0010-ffmpeg-mov-trun-stale-index-entry.patch
   do
     patch -p1 < "$ROOT/$patch"
@@ -381,6 +375,9 @@ mkdir -p "$WORKDIR/ffmpeg"
     --disable-cuda \
     --disable-cuvid \
     --disable-nvenc \
+    --disable-vaapi \
+    --disable-libdrm \
+    --disable-libxcb \
     --disable-xlib
   make
   make install
@@ -628,14 +625,8 @@ info = {
         "bzip2": "1.0.8",
         "dav1d": "1.5.5",
         "libaom": "3.15.3",
-        "ffmpeg": "7.0.2",
+        "ffmpeg": "7.1.6",
         "ffmpeg_patches": [
-            "0004-ffmpeg-mov-read-trun-ctts-shift.patch",
-            "0005-ffmpeg-mov-frag-index-current.patch",
-            "0006-ffmpeg-mov-ipma-property-index-0.patch",
-            "0007-ffmpeg-mov-ipco-seekback.patch",
-            "0008-ffmpeg-mov-bound-ipco-ipma-by-iprp.patch",
-            "0009-ffmpeg-mov-zero-ctts-gap.patch",
             "0010-ffmpeg-mov-trun-stale-index-entry.patch",
         ],
         "libyuv": "4ed75166cf1885b9690214b362f8675294505a37",
