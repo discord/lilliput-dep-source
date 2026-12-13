@@ -1,0 +1,245 @@
+From 3662b7b443b78a3dc7e007be649259835f0b6cc4 Mon Sep 17 00:00:00 2001
+From: Scott Kidder <scott@kidder.io>
+Date: Sat, 12 Dec 2026 08:51:07 -0800
+Subject: [PATCH] Fix NEON frame-copy over-/under-run on odd heights
+
+copy_4xh, copy_8xh and copy_16xh halve the height and drive a do/while
+loop with a decrementing unsigned counter. The functions asserted an
+even height, but the assert is compiled out in release builds, and
+svt_av1_copy_wxh_8bit_neon is called with arbitrary (including odd and
+unit) heights when copying unpadded frame rows (e.g. copy_frame_buffer).
+
+With height == 1 the shift produces 0 and '--height' wraps to
+UINT32_MAX, so the loop reads and writes a width-by-4-byte block every
+2 strides until it runs off the mapped heap and segfaults. Any other
+odd height silently drops the last row.
+
+Copy the odd row first, then run the pair loop only when rows remain.
+Bit-exact parity with the C reference for all widths and heights
+(including 1) is covered by the new mem_neon unit tests.
+---
+ Source/Lib/ASM_NEON/mem_neon.c |  27 ++++++-
+ test/CMakeLists.txt            |   1 +
+ test/mem_neon_test.cc          | 143 +++++++++++++++++++++++++++++++++
+ 3 files changed, 168 insertions(+), 3 deletions(-)
+ create mode 100644 test/mem_neon_test.cc
+
+diff --git a/Source/Lib/ASM_NEON/mem_neon.c b/Source/Lib/ASM_NEON/mem_neon.c
+index 88246e490d..c40833bfa7 100644
+--- a/Source/Lib/ASM_NEON/mem_neon.c
++++ b/Source/Lib/ASM_NEON/mem_neon.c
+@@ -14,9 +14,16 @@
+ #include "common_dsp_rtcd.h"
+ 
+ static inline void copy_4xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uint32_t dst_stride, uint32_t height) {
+-    assert(height % 2 == 0);
++    if (height & 1) {
++        *(uint32_t*)dst = *(uint32_t*)src;
++        src += src_stride;
++        dst += dst_stride;
++    }
+     height >>= 1;
+ 
++    if (height == 0) {
++        return;
++    }
+     do {
+         *(uint32_t*)dst                = *(uint32_t*)src;
+         *(uint32_t*)(dst + dst_stride) = *(uint32_t*)(src + src_stride);
+@@ -27,9 +34,16 @@ static inline void copy_4xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uin
+ }
+ 
+ static inline void copy_8xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uint32_t dst_stride, uint32_t height) {
+-    assert(height % 2 == 0);
++    if (height & 1) {
++        vst1_u8(dst, vld1_u8(src));
++        src += src_stride;
++        dst += dst_stride;
++    }
+     height >>= 1;
+ 
++    if (height == 0) {
++        return;
++    }
+     do {
+         vst1_u8(dst, vld1_u8(src));
+         vst1_u8(dst + dst_stride, vld1_u8(src + src_stride));
+@@ -40,9 +54,16 @@ static inline void copy_8xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uin
+ }
+ 
+ static inline void copy_16xh(uint8_t* src, uint32_t src_stride, uint8_t* dst, uint32_t dst_stride, uint32_t height) {
+-    assert(height % 2 == 0);
++    if (height & 1) {
++        vst1q_u8(dst, vld1q_u8(src));
++        src += src_stride;
++        dst += dst_stride;
++    }
+     height >>= 1;
+ 
++    if (height == 0) {
++        return;
++    }
+     do {
+         vst1q_u8(dst, vld1q_u8(src));
+         vst1q_u8(dst + dst_stride, vld1q_u8(src + src_stride));
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 3b13d6e41b..2ff0dcdd86 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -155,6 +155,7 @@ endif()
+ 
+ if(HAVE_ARM_PLATFORM)
+   set(arm_arch_files
++      mem_neon_test.cc
+       sad_neon_test.cc)
+ endif()
+ 
+diff --git a/test/mem_neon_test.cc b/test/mem_neon_test.cc
+new file mode 100644
+index 0000000000..5bc76856e8
+--- /dev/null
++++ b/test/mem_neon_test.cc
+@@ -0,0 +1,143 @@
++/*
++ * Copyright (c) 2026, Alliance for Open Media. All rights reserved
++ *
++ * This source code is subject to the terms of the BSD 2 Clause License and
++ * the Alliance for Open Media Patent License 1.0. If the BSD 2 Clause License
++ * was not distributed with this source code, you can obtain it at
++ * https://www.aomedia.org/license/software-license. If the Alliance for Open
++ * Media Patent License 1.0 was not distributed with this source code in the
++ * PATENTS file, you can obtain it at
++ * https://www.aomedia.org/license/patent-license.
++ */
++
++// Verifies that the NEON frame-copy kernels (svt_av1_copy_wxh_8bit_neon /
++// svt_av1_copy_wxh_16bit_neon) are bit-identical to the C references
++// (svt_av1_copy_wxh_8bit_c / svt_av1_copy_wxh_16bit_c) for every block width
++// and height, including odd and unit heights. A height of 1 used to underflow
++// the halved do/while loops in copy_4xh/copy_8xh/copy_16xh and copy well past
++// the end of the destination buffer; an odd height silently dropped the last
++// row.
++
++#include <cstdint>
++#include <cstring>
++
++#include "gtest/gtest.h"
++#include "common_dsp_rtcd.h"
++#include "random.h"
++
++namespace {
++
++using svt_av1_test_tool::SVTRandom;
++
++typedef void (*Copy8Fn)(uint8_t *, uint32_t, uint8_t *, uint32_t, uint32_t,
++                        uint32_t);
++typedef void (*Copy16Fn)(uint16_t *, uint32_t, uint16_t *, uint32_t, uint32_t,
++                         uint32_t);
++
++const int kMaxHeight = 33;
++const int kSrcStride = 96;
++// Dst stride is wider than the largest block, so rows never overlap and every
++// byte outside the copied block stays a sentinel until some kernel overwrites
++// it.
++const int kDstStride = 80;
++
++struct CopyEntry {
++    int w, h;
++};
++
++// Heights of 1 exercise the former counter underflow; odd heights above 1
++// exercise the former silent last-row drop; even heights pin the pair path.
++const CopyEntry kCopySizes8b[] = {
++    {4, 1},   {8, 1},   {16, 1}, {32, 1}, {64, 1},  {4, 2},   {4, 3},
++    {8, 3},   {16, 3},  {32, 5}, {64, 7}, {4, 8},   {8, 15},  {16, 17},
++    {32, 31}, {64, 16}, {4, 32}, {8, 32}, {16, 32}, {32, 32}, {64, 32},
++};
++
++// The 16bit NEON kernel has no 64-wide case (it falls back to a memcpy loop).
++const CopyEntry kCopySizes16b[] = {
++    {4, 1},
++    {8, 1},
++    {16, 1},
++    {32, 1},
++    {4, 2},
++    {4, 3},
++    {8, 3},
++    {16, 3},
++    {32, 5},
++    {4, 8},
++    {8, 15},
++    {16, 17},
++    {32, 31},
++    {4, 32},
++    {8, 32},
++    {16, 32},
++    {32, 32},
++};
++
++class MemNeon8bTest : public ::testing::TestWithParam<int> {};
++
++// The 8bit NEON copy must match the C reference row-for-row, and must not
++// touch a single byte outside the w x h block.
++TEST_P(MemNeon8bTest, MatchesC) {
++    const CopyEntry &e = kCopySizes8b[GetParam()];
++    SVTRandom rnd(8, false);
++
++    static uint8_t src[kSrcStride * kMaxHeight];
++    static uint8_t dst_ref[kDstStride * (kMaxHeight + 2)];
++    static uint8_t dst_neon[kDstStride * (kMaxHeight + 2)];
++
++    for (int trial = 0; trial < 16; ++trial) {
++        for (size_t i = 0; i < sizeof(src); ++i)
++            src[i] = (uint8_t)rnd.random();
++
++        memset(dst_ref, 0xA5, sizeof(dst_ref));
++        memset(dst_neon, 0xA5, sizeof(dst_neon));
++
++        const Copy8Fn c = &svt_av1_copy_wxh_8bit_c;
++        const Copy8Fn neon = &svt_av1_copy_wxh_8bit_neon;
++
++        c(src, kSrcStride, dst_ref + kDstStride, kDstStride, e.h, e.w);
++        neon(src, kSrcStride, dst_neon + kDstStride, kDstStride, e.h, e.w);
++
++        ASSERT_EQ(0, memcmp(dst_ref, dst_neon, sizeof(dst_ref)))
++            << e.w << "x" << e.h << " mismatch, trial " << trial;
++    }
++}
++
++INSTANTIATE_TEST_SUITE_P(MemNeon, MemNeon8bTest,
++                         ::testing::Range(0, (int)(sizeof(kCopySizes8b) /
++                                                   sizeof(kCopySizes8b[0]))));
++
++class MemNeon16bTest : public ::testing::TestWithParam<int> {};
++
++TEST_P(MemNeon16bTest, MatchesC) {
++    const CopyEntry &e = kCopySizes16b[GetParam()];
++    SVTRandom rnd(8, false);
++
++    static uint16_t src[kSrcStride * kMaxHeight];
++    static uint16_t dst_ref[kDstStride * (kMaxHeight + 2)];
++    static uint16_t dst_neon[kDstStride * (kMaxHeight + 2)];
++
++    for (int trial = 0; trial < 16; ++trial) {
++        for (size_t i = 0; i < sizeof(src) / sizeof(src[0]); ++i)
++            src[i] = (uint16_t)rnd.random();
++
++        memset(dst_ref, 0xA5, sizeof(dst_ref));
++        memset(dst_neon, 0xA5, sizeof(dst_neon));
++
++        const Copy16Fn c = &svt_av1_copy_wxh_16bit_c;
++        const Copy16Fn neon = &svt_av1_copy_wxh_16bit_neon;
++
++        c(src, kSrcStride, dst_ref + kDstStride, kDstStride, e.h, e.w);
++        neon(src, kSrcStride, dst_neon + kDstStride, kDstStride, e.h, e.w);
++
++        ASSERT_EQ(0, memcmp(dst_ref, dst_neon, sizeof(dst_ref)))
++            << e.w << "x" << e.h << " mismatch, trial " << trial;
++    }
++}
++
++INSTANTIATE_TEST_SUITE_P(MemNeon, MemNeon16bTest,
++                         ::testing::Range(0, (int)(sizeof(kCopySizes16b) /
++                                                   sizeof(kCopySizes16b[0]))));
++
++}  // namespace

@@ -419,8 +419,17 @@ echo "--------------------"
 # SVT_AV1_LTO=OFF: SVT turns on -flto for Release builds by default, which fills
 # the archive with GCC LTO bytecode that rust-lld cannot read (every svt_av1_*
 # symbol comes up undefined when lilliput-rs links).
+# 0011: NEON frame copy overruns on odd heights (AOMediaCodec/SVT-AV1#3611).
 check_sha1 SVT-AV1-4.3.1.tar.gz
 extract_strip SVT-AV1-4.3.1.tar.gz "$SRC/svt-av1"
+(
+  cd "$SRC/svt-av1"
+  for patch in \
+    0011-svt-av1-neon-copy-odd-height.patch
+  do
+    patch -p1 < "$ROOT/$patch"
+  done
+)
 cmake -S "$SRC/svt-av1" -B "$WORKDIR/svt-av1" $CMAKE_EXTRA $OSX_CMAKE \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=OFF \
@@ -631,6 +640,9 @@ info = {
         ],
         "libyuv": "4ed75166cf1885b9690214b362f8675294505a37",
         "svt-av1": "4.3.1",
+        "svt-av1_patches": [
+            "0011-svt-av1-neon-copy-odd-height.patch",
+        ],
         "libsharpyuv": "libwebp 1.6.0, merged into libavif.a as avif_SharpYuv*",
         "libavif": "1.4.2",
     },
